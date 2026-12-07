@@ -104,7 +104,8 @@ def build(calc, ate, hoje):
                   "wins": sum(1 for x in v if x["pnlPct"] > 0), "avg": sum(x["pnlPct"] for x in v) / len(v),
                   "usd": sum(x["usd"] for x in v)})
     P.sort(key=lambda p: (p["size"] == 0, -p["usd"]))
-    regimeZero = [x for x in rows if x.get("regimeZero")]
+    # Dez/2026: a alocação zero pode vir de duas regras do dashboard (IWM, 28/09–22/10; S5FI+VIX, desde 17/11).
+    regimeZero = [x for x in rows if x.get("regimeZero") or x.get("s5fiZero")]
     return {"base": base, "rows": rows, "M": M, "S": S, "P": P, "ate": ate, "hoje": hoje, "regime": calc.get("regime") or {},
             "regimeZero": regimeZero}
 
@@ -229,20 +230,37 @@ def avoid_note(P, lang):
             f'com resultado médio de {pct(a, 2, "pt")}. Elas somam US$ 0 por definição — {j}</p>')
 
 
+# Regra de alocação zero que vale no painel público. O IWM é só informativo (nunca zerou o número do dashboard).
+IWM_ZERO = ("2026-09-28", "2026-10-22")   # não usado no texto
+S5FI_ZERO_DESDE = "2026-11-17"            # v2.137: S5FI em baixa + VIX < 20 → 0%
+
+
+def _data(iso, lang):
+    y, m, d = iso.split("-")
+    return f"{MES_EN[int(m) - 1]} {int(d)}, {y}" if lang == "en" else f"{int(d)}/{m}/{y}"
+
+
 def regime_li(D, lang):
-    rg = D["regime"]
     fim = D["ate"] + "-31"
-    if not rg.get("ligado") or not rg.get("ativadoEm") or rg["ativadoEm"] > fim:
-        return ""
-    y, m, d = rg["ativadoEm"].split("-")
     nz = len(D["regimeZero"])
+    partes = []
+    if False:  # IWM é só informativo no dashboard (REGIME_ZERA_ALOCACAO=0): nunca zerou alocação
+        partes.append(f"from {_data(IWM_ZERO[0], lang)} to {_data(IWM_ZERO[1], lang)}, entries made while the IWM (Russell 2000) trend indicator was in a downtrend"
+                      if lang == "en" else
+                      f"de {_data(IWM_ZERO[0], lang)} a {_data(IWM_ZERO[1], lang)}, entradas feitas com o indicador de tendência do IWM (Russell 2000) em baixa")
+    if S5FI_ZERO_DESDE <= fim:
+        partes.append(f"since {_data(S5FI_ZERO_DESDE, lang)}, entries made while market breadth is falling (share of S&amp;P 500 stocks above their 50-day average in a downtrend) and the VIX is below 20"
+                      if lang == "en" else
+                      f"desde {_data(S5FI_ZERO_DESDE, lang)}, entradas feitas com a amplitude do mercado em baixa (fatia das ações do S&amp;P 500 acima da média de 50 dias caindo) e o VIX abaixo de 20")
+    if not partes:
+        return ""
     if lang == "en":
-        return (f'    <li><b>Market regime.</b> Since {MES_EN[int(m) - 1]} {int(d)}, {y}, entries made while the IWM (Russell 2000) '
-                f'trend indicator is in a downtrend are sized at 0% — the same rule the live dashboard applies. '
-                + (f'{nz} trade{"s" if nz != 1 else ""} in this period fell under it.' if nz else 'No trade in this period has fallen under it yet.') + '</li>\n')
-    return (f'    <li><b>Regime de mercado.</b> Desde {int(d)}/{m}/{y}, entradas feitas com o indicador de tendência do IWM '
-            f'(Russell 2000) em baixa recebem 0% — a mesma regra do painel ao vivo. '
-            + (f'{nz} operaç{"ões" if nz != 1 else "ão"} do período caí{"ram" if nz != 1 else "u"} nessa regra.' if nz else 'Nenhuma operação do período caiu nessa regra ainda.') + '</li>\n')
+        txt = "; ".join(partes)
+        return (f'    <li><b>Market regime.</b> {txt[0].upper() + txt[1:]} are sized at 0% — the same rule the live dashboard applies. '
+                + (f'{nz} trade{"s" if nz != 1 else ""} in this period fell under it.' if nz else 'No closed trade in this period has fallen under it yet.') + '</li>\n')
+    txt = "; ".join(partes)
+    return (f'    <li><b>Regime de mercado.</b> {txt[0].upper() + txt[1:]} recebem 0% — a mesma regra do painel ao vivo. '
+            + (f'{nz} operaç{"ões" if nz != 1 else "ão"} do período caí{"ram" if nz != 1 else "u"} nessa regra.' if nz else 'Nenhuma operação fechada do período caiu nessa regra ainda.') + '</li>\n')
 
 
 def render_lang(D, lang, xlsx_name):
@@ -569,8 +587,8 @@ def build_xlsx(D, path):
         ("1. O perfil de cada operação vem da função classifyTradeProfile do worker — a mesma que o dashboard usa.", NOTE),
         ("2. O capital gira: cada operação usa seu % nominal sobre a base, independentemente de quantas estavam abertas.", NOTE),
         ("3. Resultado BRUTO: sem corretagem, sem slippage, sem impostos.", NOTE),
-        ((f"4. Regime IWM: desde {rg['ativadoEm'][8:10]}/{rg['ativadoEm'][5:7]}/{rg['ativadoEm'][:4]}, entradas feitas com o IWM em baixa recebem sizing 0 "
-          "(coluna 'Regime IWM' = sim na aba Operações)." if rg.get("ativadoEm") else "4. Regime IWM: não estava ativo no período."), NOTE),
+        (f"4. Alocação zero por regime de mercado: desde {_data(S5FI_ZERO_DESDE, 'pt')}, entradas com o S5FI em baixa e o VIX abaixo de 20 recebem sizing 0 "
+         "(coluna 'Regra zerou' = sim na aba Operações). O IWM é só informativo e não muda a alocação.", NOTE),
         ("5. As operações são reais e foram registradas automaticamente; o dimensionamento é aplicado retroativamente. NÃO é extrato de corretora.", NOTE),
         (f"6. O mês corrente fica fora do acumulado, como no dashboard. Primeiro mês parcial (começa em {fd}/{fm}).", NOTE),
     ]
@@ -581,7 +599,7 @@ def build_xlsx(D, path):
     # Operações
     wo = wb.create_sheet("Operações")
     hdr = ["#", "Símbolo", "Estratégia", "Classe", "Score", "Prob %", "PF", "Entrada", "Saída", "Dias", "P/L %",
-           "Perfil de convicção", "Sizing %", "Alocação US$", "Contribuição US$", "Acumulado US$", "Regime IWM"]
+           "Perfil de convicção", "Sizing %", "Alocação US$", "Contribuição US$", "Acumulado US$", "Regra zerou"]
     for j, h in enumerate(hdr, 1):
         c = wo.cell(1, j, h); c.font = HF; c.fill = HFILL; c.alignment = Alignment(horizontal="center")
     for i, x in enumerate(rows):
@@ -594,7 +612,7 @@ def build_xlsx(D, path):
                 ((sai - ent).days if ent else None), x["pnlPct"] / 100, x["perfil"],
                 f'=IF(Q{r}="sim",0,IFERROR(INDEX(Premissas!$C$8:$C$15,MATCH(L{r},Premissas!$A$8:$A$15,0)),0))',
                 f"=Premissas!$B$4*M{r}", f"=N{r}*K{r}", (f"=O{r}" if r == 2 else f"=P{r - 1}+O{r}"),
-                "sim" if x.get("regimeZero") else "não"]
+                "sim" if (x.get("regimeZero") or x.get("s5fiZero")) else "não"]
         fmts = [None, None, None, None, "0.0", "0.0%", "0.000", "dd/mm/yyyy", "dd/mm/yyyy", "0", PCT2, None, "0.0%", USD, USD, USD, None]
         for j, (v, f) in enumerate(zip(vals, fmts), 1):
             c = wo.cell(r, j, v); c.font = F
@@ -602,7 +620,7 @@ def build_xlsx(D, path):
     for col, wdt in zip("ABCDEFGHIJKLMNOPQ", [5, 10, 13, 12, 7, 8, 7, 11, 11, 7, 9, 22, 10, 14, 16, 15, 11]):
         wo.column_dimensions[col].width = wdt
     wo.freeze_panes = "A2"
-    wo["Q1"].comment = Comment("sim = entrada feita com o IWM em baixa depois da ativação da regra: sizing 0, como no dashboard.", "Stockgaide")
+    wo["Q1"].comment = Comment("sim = entrada feita com o S5FI em baixa e o VIX abaixo de 20, desde 17/11/2026: sizing 0, como no dashboard.", "Stockgaide")
 
     # Mês a mês
     wm = wb.create_sheet("Mês a mês")
@@ -658,7 +676,7 @@ def build_xlsx(D, path):
     for c, f in zip("ACG", [None, "0", USD]):
         wp[f"{c}{tp}"].font = Font(name=A, size=11, bold=True)
         if f: wp[f"{c}{tp}"].number_format = f
-    wp[f"A{tp + 2}"] = "Observação: operações com Regime IWM = sim aparecem no perfil delas, mas contribuem US$ 0 (sizing 0)."; wp[f"A{tp + 2}"].font = NOTE
+    wp[f"A{tp + 2}"] = "Observação: operações com Regra zerou = sim aparecem no perfil delas, mas contribuem US$ 0 (sizing 0)."; wp[f"A{tp + 2}"].font = NOTE
     for col, wdt in zip("ABCDEFGH", [24, 10, 11, 12, 10, 12, 16, 11]):
         wp.column_dimensions[col].width = wdt
 
